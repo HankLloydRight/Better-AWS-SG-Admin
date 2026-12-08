@@ -1,5 +1,7 @@
 # Better AWS SG Admin
 
+Disclaimer: 100% Claude
+
 A clearer front end for AWS security groups in Virginia (us-east-1), Ohio
 (us-east-2) and Oregon (us-west-2).
 
