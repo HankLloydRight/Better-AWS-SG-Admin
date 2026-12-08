@@ -1,0 +1,17 @@
+# secrets: never commit
+/.aws/
+*.pem
+*.key
+.env
+
+# logs and runtime data
+/logs/
+/sg-admin/data/
+/sg-admin/home/
+
+# third-party (composer install restores it)
+/sg-admin/vendor/
+
+# site-specific settings (contain your IPs); copy the .example files
+/pub/.htaccess
+/sg-admin/lib/config.php

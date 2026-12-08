@@ -1,0 +1,5 @@
+#!/bin/sh
+# AWS CLI using the credentials kept in /home/aws/.aws (not ~/.aws).
+export AWS_CONFIG_FILE=/home/aws/.aws/config
+export AWS_SHARED_CREDENTIALS_FILE=/home/aws/.aws/credentials
+exec /usr/bin/aws "$@"
