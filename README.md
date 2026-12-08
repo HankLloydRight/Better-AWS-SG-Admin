@@ -9,6 +9,15 @@ A clearer front end for AWS security groups in Virginia (us-east-1), Ohio
 - `cd sg-admin && composer install`
 - Both real files are in `.gitignore` because they hold your addresses.
 
+## Before committing (public repo)
+`tools/check-private.sh` stops a commit that would publish something private:
+files that `.gitignore` excludes (force-added with `git add -f`), a weakened
+`.gitignore`, AWS or private keys, and your own strings listed in
+`.private-patterns` (an ignored local file: your IPs, email, hostnames). It also
+refuses a commit whose author email is in that list.
+- Turn on the pre-commit hook once per clone: `git config core.hooksPath .githooks`
+- GitHub Actions runs the same check (without `.private-patterns`) on every push.
+
 ## Layout
 - `pub/` — web root of https://sg.example.com (vhost `/etc/httpd/conf.d/sg.example.com.conf`).
   `index.html`, `app.js` (views), `model.js` (labels, warnings; no DOM), `cidr.js`,

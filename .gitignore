@@ -15,3 +15,6 @@
 # site-specific settings (contain your IPs); copy the .example files
 /pub/.htaccess
 /sg-admin/lib/config.php
+
+# your own private strings, used by tools/check-private.sh
+/.private-patterns
