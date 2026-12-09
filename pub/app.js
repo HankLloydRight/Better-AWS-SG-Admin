@@ -6,6 +6,10 @@ import {
 } from './model.js';
 import { signIn, enroll, passkeyError, passkeysSupported } from './auth.js';
 
+// The public demo (tools/build-demo.sh) marks its page with data-demo and
+// answers every request in the browser with made-up data instead of api.php.
+const DEMO = document.documentElement.hasAttribute('data-demo') ? await import('./demo/mock-api.js') : null;
+
 const S = {
   me: null, // whoami response
   identity: null,
@@ -38,24 +42,29 @@ function h(tag, attrs, ...kids) {
 }
 
 async function api(action, { query = {}, body } = {}, retried = false) {
-  const url = `api.php?${new URLSearchParams({ a: action, ...query })}`;
-  const opts = body
-    ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-SG-Admin': '1' }, body: JSON.stringify(body) }
-    : {};
-  const res = await fetch(url, opts);
-  let data;
-  try {
-    data = await res.json();
-  } catch {
-    throw Object.assign(new Error(`Server error (${res.status})`), { status: res.status });
+  let status, data;
+  if (DEMO) {
+    ({ status, data } = await DEMO.request(action, query, body));
+  } else {
+    const url = `api.php?${new URLSearchParams({ a: action, ...query })}`;
+    const opts = body
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-SG-Admin': '1' }, body: JSON.stringify(body) }
+      : {};
+    const res = await fetch(url, opts);
+    status = res.status;
+    try {
+      data = await res.json();
+    } catch {
+      throw Object.assign(new Error(`Server error (${status})`), { status });
+    }
   }
   // Sign-in ended (it lasts a day): ask for the passkey, then repeat the
   // request, so nothing in progress (such as unsaved edits) is lost.
-  if (res.status === 401 && data.auth && !retried) {
+  if (status === 401 && data.auth && !retried) {
     await askSignIn();
     return api(action, { query, body }, true);
   }
-  if (!res.ok) throw Object.assign(new Error(data.error || `Error ${res.status}`), { status: res.status, data });
+  if (status >= 400) throw Object.assign(new Error(data.error || `Error ${status}`), { status, data });
   return data;
 }
 
@@ -388,7 +397,7 @@ function editTables(ix, g) {
         egress ? null : [
           h('button', {
             type: 'button', class: 'btn small', title: `Allow ${myIp} on SSH for 2 hours`,
-            onclick: () => { e.rows.push(newRow(false, { ports: '22', target: hostCidr(myIp), description: `SSH from ${S.me.who.email || 'admin'}`.replace(/[^a-zA-Z0-9. _\-:/()#,@[\]+=&;{}!$*]/g, ''), expiresHours: 2 })); render(); },
+            onclick: () => { e.rows.push(newRow(false, { ports: '22', target: hostCidr(myIp), description: `SSH from ${S.me.who.passkey || S.me.who.email || 'admin'}`.replace(/[^a-zA-Z0-9. _\-:/()#,@[\]+=&;{}!$*]/g, ''), expiresHours: 2 })); render(); },
           }, '+ SSH from my IP for 2 h'),
           h('button', {
             type: 'button', class: 'btn small', title: 'Allow HTTPS from Cloudflare\'s IPv4 and IPv6 ranges',
@@ -819,7 +828,18 @@ async function signOut() {
   location.reload();
 }
 
+function demoBanner() {
+  document.body.prepend(h('div', { class: 'demo-banner', role: 'note' },
+    h('b', null, 'Demo'), ' · made-up data, nothing here touches AWS. Your changes stay in this browser. ',
+    h('button', {
+      type: 'button', class: 'btn small',
+      onclick: () => { if (confirm('Put the demo back to its starting data?')) { DEMO.reset(); location.reload(); } },
+    }, 'Reset demo'), ' ',
+    h('a', { href: 'https://github.com/HankLloydRight/Better-AWS-SG-Admin' }, 'Source on GitHub')));
+}
+
 async function boot() {
+  if (DEMO) demoBanner();
   const m = location.hash.match(/^#\/enroll\/([A-Za-z0-9_-]{20,})$/);
   if (m) return enrollScreen(m[1]);
   let st;

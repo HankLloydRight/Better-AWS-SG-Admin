@@ -1,0 +1,43 @@
+name: Demo site
+
+# Builds the public demo (made-up data, no backend) and publishes it on GitHub
+# Pages. Turn on once: Settings -> Pages -> Source: GitHub Actions.
+on:
+  push:
+    branches: [main]
+    paths: ['pub/**', 'demo/**', 'tools/build-demo.sh', 'sg-admin/tests/demotest.py', '.github/workflows/demo-pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the fake backend
+        run: |
+          pip install --quiet quickjs
+          python3 sg-admin/tests/demotest.py .
+      - name: Build
+        run: tools/build-demo.sh _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

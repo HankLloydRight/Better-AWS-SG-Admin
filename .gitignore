@@ -9,6 +9,9 @@
 /sg-admin/data/
 /sg-admin/home/
 
+# demo build output (tools/build-demo.sh)
+/dist/
+
 # third-party (composer install restores it)
 /sg-admin/vendor/
 

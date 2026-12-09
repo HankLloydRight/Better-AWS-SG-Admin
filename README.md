@@ -5,6 +5,9 @@ Disclaimer: 100% Claude
 A clearer front end for AWS security groups in Virginia (us-east-1), Ohio
 (us-east-2) and Oregon (us-west-2).
 
+**[Try the demo](https://hanklloydright.github.io/Better-AWS-SG-Admin/)**: the real
+page with made-up data. Edits work, but stay in your browser.
+
 ## Setup on a new server
 - `cp pub/.htaccess.example pub/.htaccess` and put your IP(s) on the `Require ip` line.
 - `cp sg-admin/lib/config.example.php sg-admin/lib/config.php` and edit regions and labels.
@@ -43,6 +46,17 @@ refuses a commit whose author email is in that list.
 - `.aws/` — AWS keys. `bin/aws` — the AWS CLI using those keys.
 - `iam-policy.json` — the permissions the tool needs. Put your server's public IP in
   `OnlyFromTheServer` (or keep a filled-in copy as `iam-policy.local.json`, which is ignored).
+
+## Demo
+`tools/build-demo.sh` builds the page as static files with `demo/mock-api.js`
+answering in the browser instead of `api.php`: same actions, same checks
+(port ranges, addresses, descriptions, "changed since you opened it"), made-up
+data from `demo/data.js` (documentation-only IP ranges and invented ids). A page
+marked `data-demo` loads the mock; the live page never does. Visitors' changes are
+kept in localStorage until "Reset demo". The `Demo site` GitHub Actions workflow
+tests it (`sg-admin/tests/demotest.py`) and publishes it to GitHub Pages on every
+push that touches `pub/` or `demo/`. Preview locally:
+`tools/build-demo.sh && python3 -m http.server -d dist/demo 8000`.
 
 ## Passkeys
 Every API call except the sign-in steps needs a passkey sign-in, which lasts

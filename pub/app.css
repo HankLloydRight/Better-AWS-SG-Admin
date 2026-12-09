@@ -159,3 +159,7 @@ body.locked .tabs, body.locked .top-right, body.locked .whoami { display: none; 
 .gate-msg { margin-top: 12px; color: var(--muted); }
 .gate-msg .alert { color: var(--ink); }
 dialog.narrow { max-width: 440px; }
+
+/* Public demo */
+.demo-banner { padding: 8px 20px; background: var(--warn-bg); color: var(--ink); border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.demo-banner .btn { margin: 0 6px; }
