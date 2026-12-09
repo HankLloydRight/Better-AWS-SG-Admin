@@ -15,6 +15,7 @@
 # site-specific settings (contain your IPs); copy the .example files
 /pub/.htaccess
 /sg-admin/lib/config.php
+/iam-policy.local.json
 
 # your own private strings, used by tools/check-private.sh
 /.private-patterns

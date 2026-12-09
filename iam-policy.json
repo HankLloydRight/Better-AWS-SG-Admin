@@ -14,7 +14,15 @@
         "rds:DescribeDBInstances"
       ],
       "Resource": "*",
-      "Condition": { "StringEquals": { "aws:RequestedRegion": ["us-east-1", "us-east-2", "us-west-2"] } }
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": [
+            "us-east-1",
+            "us-east-2",
+            "us-west-2"
+          ]
+        }
+      }
     },
     {
       "Sid": "EditRules",
@@ -27,14 +35,45 @@
         "ec2:ModifySecurityGroupRules"
       ],
       "Resource": "*",
-      "Condition": { "StringEquals": { "aws:RequestedRegion": ["us-east-1", "us-east-2", "us-west-2"] } }
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": [
+            "us-east-1",
+            "us-east-2",
+            "us-west-2"
+          ]
+        }
+      }
     },
     {
       "Sid": "TagRulesWhenAdding",
       "Effect": "Allow",
       "Action": "ec2:CreateTags",
       "Resource": "arn:aws:ec2:*:*:security-group-rule/*",
-      "Condition": { "StringEquals": { "ec2:CreateAction": ["AuthorizeSecurityGroupIngress", "AuthorizeSecurityGroupEgress"] } }
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": [
+            "AuthorizeSecurityGroupIngress",
+            "AuthorizeSecurityGroupEgress"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "OnlyFromTheServer",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "NotIpAddress": {
+          "aws:SourceIp": [
+            "203.0.113.10/32"
+          ]
+        },
+        "Bool": {
+          "aws:ViaAWSService": "false"
+        }
+      }
     }
   ]
 }

@@ -15,13 +15,17 @@ function reply(array $data, int $status = 200): never
     exit;
 }
 
-function who(): array
+function who(?array $session = null): array
 {
     return [
         'ip' => $_SERVER['REMOTE_ADDR'] ?? '',
         'email' => $_SERVER['HTTP_CF_ACCESS_AUTHENTICATED_USER_EMAIL'] ?? null,
+        'passkey' => $session['name'] ?? null,
     ];
 }
+
+// Actions open without a passkey session: the sign-in steps themselves.
+const OPEN_ACTIONS = ['GET auth-status', 'POST login-options', 'POST login-finish', 'POST enroll-options', 'POST enroll-finish', 'POST logout'];
 
 try {
     $action = (string)($_GET['a'] ?? '');
@@ -45,11 +49,35 @@ try {
         reply(['error' => 'Method not allowed.'], 405);
     }
 
+    $route = "$method $action";
+    // Everything else needs a signed-in session.
+    $session = in_array($route, OPEN_ACTIONS, true) ? null : Auth::require();
+
     $cfg = App::config();
-    switch ("$method $action") {
+    switch ($route) {
+        case 'GET auth-status':
+            reply(Auth::status());
+
+        case 'POST login-options':
+            reply(Auth::loginOptions());
+
+        case 'POST login-finish':
+            reply(Auth::loginFinish($body));
+
+        case 'POST enroll-options':
+            reply(Auth::enrollOptions($body));
+
+        case 'POST enroll-finish':
+            reply(Auth::enrollFinish($body));
+
+        case 'POST logout':
+            Auth::logout();
+            reply(['ok' => true]);
+
         case 'GET whoami':
             reply([
-                'who' => who(),
+                'who' => who($session),
+                'expires' => $session['expires'],
                 'serverIp' => $_SERVER['SERVER_ADDR'] ?? null,
                 'regions' => $cfg['regions'],
                 'labels' => $cfg['labels'],
@@ -67,7 +95,7 @@ try {
             reply(Inventory::load((string)($_GET['region'] ?? '')));
 
         case 'POST apply':
-            $res = RuleChanges::apply($body, who());
+            $res = RuleChanges::apply($body, who($session));
             reply($res, $res['ok'] ? 200 : 502);
 
         case 'GET log':

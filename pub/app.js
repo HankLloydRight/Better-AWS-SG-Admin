@@ -4,6 +4,7 @@ import {
   indexRegion, describeTarget, describeCidr, formatPorts, portsText, parsePorts, ruleTarget,
   groupName, effectiveInbound, groupSearchText, PORT_NAMES,
 } from './model.js';
+import { signIn, enroll, passkeyError, passkeysSupported } from './auth.js';
 
 const S = {
   me: null, // whoami response
@@ -36,7 +37,7 @@ function h(tag, attrs, ...kids) {
   return el;
 }
 
-async function api(action, { query = {}, body } = {}) {
+async function api(action, { query = {}, body } = {}, retried = false) {
   const url = `api.php?${new URLSearchParams({ a: action, ...query })}`;
   const opts = body
     ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-SG-Admin': '1' }, body: JSON.stringify(body) }
@@ -47,6 +48,12 @@ async function api(action, { query = {}, body } = {}) {
     data = await res.json();
   } catch {
     throw Object.assign(new Error(`Server error (${res.status})`), { status: res.status });
+  }
+  // Sign-in ended (it lasts a day): ask for the passkey, then repeat the
+  // request, so nothing in progress (such as unsaved edits) is lost.
+  if (res.status === 401 && data.auth && !retried) {
+    await askSignIn();
+    return api(action, { query, body }, true);
   }
   if (!res.ok) throw Object.assign(new Error(data.error || `Error ${res.status}`), { status: res.status, data });
   return data;
@@ -113,7 +120,9 @@ function renderChrome(tab) {
 
   const who = S.me?.who;
   $('#whoami').replaceChildren(
-    who ? h('span', null, 'You: ', h('b', null, who.email || 'signed in'), ` from ${who.ip}`) : '',
+    who ? h('span', null, 'You: ', h('b', null, who.passkey || who.email || 'signed in'), ` from ${who.ip}`) : '',
+    S.me?.expires ? h('span', null, ` · signed in until ${timeText(S.me.expires)} `,
+      h('button', { type: 'button', class: 'btn small ghost', onclick: signOut }, 'Sign out')) : '',
     S.identity ? h('span', null, ` · AWS account ${S.identity.account} as ${S.identity.arn.split(':').pop()}`) : '',
     S.loading.size ? h('span', { class: 'spin' }, ` · loading ${[...S.loading].map(regionName).join(', ')}…`) : '',
   );
@@ -651,7 +660,7 @@ function viewLog() {
         const g = S.ix[e.region]?.groups.get(e.groupId);
         return h('tr', { class: e.ok ? '' : 'failed' },
           h('td', { class: 'nowrap' }, new Date(e.time).toLocaleString()),
-          h('td', null, e.who?.email || '—', h('div', { class: 'id' }, e.who?.ip || '')),
+          h('td', null, e.who?.passkey || e.who?.email || '—', h('div', { class: 'id' }, e.who?.ip || '')),
           h('td', null, h('a', { href: `#/g/${e.region}/${e.groupId}` }, g ? groupName(g) : e.groupId), h('div', { class: 'id' }, regionName(e.region))),
           h('td', null, e.steps.map((s) => h('div', { class: `diff ${s.op === 'add' ? 'add' : s.op === 'remove' ? 'del' : s.op === 'error' ? 'del' : 'mod'}` },
             s.op === 'add' ? '+ ' : s.op === 'remove' ? '− ' : s.op === 'modify' ? '~ ' : '✗ ',
@@ -715,7 +724,118 @@ $('#refresh').addEventListener('click', () => {
   loadAll();
 });
 
+// ---------------------------------------------------------------- sign-in
+
+function timeText(epoch) {
+  const d = new Date(epoch * 1000);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  return d.toLocaleString([], sameDay ? { hour: '2-digit', minute: '2-digit' } : { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+/** Full-page panel used before the app starts (sign-in, passkey set-up). */
+function gate(title, ...body) {
+  document.body.classList.add('locked');
+  $('#main').replaceChildren(h('section', { class: 'gate' }, h('h1', null, title), ...body));
+}
+
+function gateButton(label, run) {
+  const msg = h('div', { class: 'gate-msg', role: 'status' });
+  const btn = h('button', {
+    type: 'button', class: 'btn primary', autofocus: true,
+    onclick: async () => {
+      btn.disabled = true;
+      msg.replaceChildren('Waiting for your password manager…');
+      try {
+        await run();
+      } catch (e) {
+        msg.replaceChildren(h('div', { class: 'alert' }, passkeyError(e)));
+        btn.disabled = false;
+      }
+    },
+  }, label);
+  return [btn, msg];
+}
+
+function noPasskeySupport() {
+  return passkeysSupported() ? null : h('div', { class: 'alert' }, 'This browser does not support passkeys.');
+}
+
+function signInScreen(st) {
+  if (!st.hasPasskeys) {
+    gate('No passkey set up yet',
+      h('p', null, 'This page opens only with a passkey. Add the first one from the server:'),
+      h('pre', { class: 'mono' }, 'sudo -u sgadmin php /home/aws/sg-admin/bin/passkey.php add "1Password"'),
+      h('p', { class: 'muted' }, 'It prints a one-time link. Open it in this browser and your password manager saves the passkey.'));
+    return;
+  }
+  gate('Sign in',
+    h('p', null, 'Use the passkey saved in your password manager. A sign-in lasts a day.'),
+    noPasskeySupport(),
+    ...gateButton('Sign in with passkey', async () => { await signIn(api); start(); }));
+  $('.gate .btn')?.focus();
+}
+
+function enrollScreen(token) {
+  // Take the one-time token out of the address bar and history.
+  history.replaceState(null, '', `${location.pathname}#/`);
+  gate('Add a passkey',
+    h('p', null, 'Your password manager will offer to save a new passkey for this site. After that, the passkey is how you sign in here.'),
+    h('p', { class: 'muted' }, 'This link works once and only for a few minutes.'),
+    noPasskeySupport(),
+    ...gateButton('Create passkey', async () => {
+      const res = await enroll(api, token);
+      toast(`Passkey “${res.name}” saved. You are signed in.`);
+      start();
+    }));
+  $('.gate .btn')?.focus();
+}
+
+let signingIn = null;
+/** Asks for the passkey in a dialog over the page; resolves once signed in. */
+function askSignIn() {
+  return (signingIn ??= new Promise((resolve) => {
+    const dlg = $('#auth-dialog');
+    const [btn, msg] = gateButton('Sign in with passkey', async () => {
+      const res = await signIn(api);
+      if (S.me) S.me.expires = res.expires;
+      dlg.close();
+      resolve();
+    });
+    dlg.replaceChildren(
+      h('h2', null, 'Sign in again'),
+      h('p', null, 'Your sign-in has ended (it lasts a day). Use your passkey to carry on; nothing you were doing is lost.'),
+      h('div', { class: 'actions' }, btn), msg);
+    dlg.oncancel = (e) => e.preventDefault(); // Esc would leave requests waiting
+    dlg.showModal();
+    btn.focus();
+  }).finally(() => { signingIn = null; }));
+}
+
+async function signOut() {
+  if (S.edit && hasPendingChanges() && !confirm('Signing out discards your unsaved changes. Continue?')) return;
+  S.edit = null;
+  try { await api('logout', { body: {} }); } catch { /* the cookie is cleared either way */ }
+  location.hash = '#/';
+  location.reload();
+}
+
 async function boot() {
+  const m = location.hash.match(/^#\/enroll\/([A-Za-z0-9_-]{20,})$/);
+  if (m) return enrollScreen(m[1]);
+  let st;
+  try {
+    st = await api('auth-status');
+  } catch (e) {
+    $('#main').replaceChildren(h('div', { class: 'alert' }, `Could not start: ${e.message}`));
+    return;
+  }
+  if (!st.signedIn) return signInScreen(st);
+  return start();
+}
+
+async function start() {
+  document.body.classList.remove('locked');
+  $('#main').replaceChildren(h('p', { class: 'muted pad' }, 'Loading…'));
   try {
     S.me = await api('whoami');
   } catch (e) {

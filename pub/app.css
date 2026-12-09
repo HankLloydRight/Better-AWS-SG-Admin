@@ -149,3 +149,13 @@ td .diff { padding: 2px 8px; margin-bottom: 2px; font-family: var(--mono); font-
   .top-right { margin-left: 0; width: 100%; }
   table.list th:nth-child(4), table.list td:nth-child(4) { display: none; }
 }
+
+/* Sign-in */
+body.locked .tabs, body.locked .top-right, body.locked .whoami { display: none; }
+.gate { max-width: 460px; margin: 64px auto; padding: 28px 32px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.gate h1 { margin-top: 0; }
+.gate pre { white-space: pre-wrap; word-break: break-all; background: var(--tag); padding: 10px 12px; border-radius: 6px; }
+.gate .btn.primary { margin-top: 8px; }
+.gate-msg { margin-top: 12px; color: var(--muted); }
+.gate-msg .alert { color: var(--ink); }
+dialog.narrow { max-width: 440px; }

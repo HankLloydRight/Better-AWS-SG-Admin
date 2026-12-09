@@ -37,5 +37,14 @@ return [
         27017 => 'MongoDB', 9200 => 'Elasticsearch', 2375 => 'Docker', 5900 => 'VNC',
     ],
 
+    // Passkey sign-in (see bin/passkey.php). The RP ID is this site's host name;
+    // passkeys are tied to it, so changing it means adding passkeys again.
+    'passkey_rp_id' => 'sg.example.com',
+    // Hours a sign-in lasts, counted from sign-in.
+    'session_hours' => 24,
+    // Require the password manager / authenticator to verify you (unlock, PIN,
+    // biometrics) on every use, not just that someone clicked.
+    'passkey_require_uv' => true,
+
     'data_dir' => getenv('SG_ADMIN_DATA') ?: '/home/aws/sg-admin/data',
 ];

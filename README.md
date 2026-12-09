@@ -9,6 +9,8 @@ A clearer front end for AWS security groups in Virginia (us-east-1), Ohio
 - `cp pub/.htaccess.example pub/.htaccess` and put your IP(s) on the `Require ip` line.
 - `cp sg-admin/lib/config.example.php sg-admin/lib/config.php` and edit regions and labels.
 - `cd sg-admin && composer install`
+- Set `passkey_rp_id` in `config.php` to the site's host name, then add your first
+  passkey (see Passkeys below).
 - Both real files are in `.gitignore` because they hold your addresses.
 
 ## Before committing (public repo)
@@ -22,21 +24,42 @@ refuses a commit whose author email is in that list.
 
 ## Layout
 - `pub/` — web root of https://sg.example.com (vhost `/etc/httpd/conf.d/sg.example.com.conf`).
-  `index.html`, `app.js` (views), `model.js` (labels, warnings; no DOM), `cidr.js`,
+  `index.html`, `app.js` (views), `auth.js` (passkey prompts), `model.js` (labels,
+  warnings; no DOM), `cidr.js`,
   `app.css`, `api.php` (routes to the code below). `.htaccess` = client-IP allowlist.
 - `sg-admin/lib/` — PHP: `config.php` (regions, address labels, Cloudflare ranges,
   sensitive ports), `Inventory.php` (reads AWS), `RuleChanges.php` (validates and
-  applies edits), `ChangeLog.php`.
+  applies edits), `ChangeLog.php`, `Auth.php` (passkeys and sign-in sessions).
+- `sg-admin/bin/passkey.php` — add, list and revoke passkeys; end sessions.
 - `sg-admin/bin/expire.php` — removes rules whose `sg-admin:expires` tag has passed.
   Run every 5 min by `sg-admin-expire.timer` (systemd).
-- `sg-admin/data/` — `changes.jsonl` (change log), `php-error.log`. Owned by sgadmin.
-- `sg-admin/vendor/` — AWS SDK for PHP (composer; `composer update` as web to upgrade).
-- `sg-admin/tests/` — `php backend_test.php /home/aws/sg-admin` (fake AWS) and
+- `sg-admin/data/` — `changes.jsonl` (change log), `auth.json` (passkey public keys,
+  sessions), `auth.jsonl` (sign-in log), `php-error.log`. Owned by sgadmin.
+- `sg-admin/vendor/` — AWS SDK for PHP and lbuchs/webauthn (composer; `composer update`
+  as web to upgrade).
+- `sg-admin/tests/` — `php backend_test.php /home/aws/sg-admin` (fake AWS),
+  `php auth_test.php /home/aws/sg-admin` (software passkey) and
   `sgmodeltest.py` (model logic, needs the `quickjs` pip package).
 - `.aws/` — AWS keys. `bin/aws` — the AWS CLI using those keys.
-- `iam-policy.json` — the permissions the tool needs.
+- `iam-policy.json` — the permissions the tool needs. Put your server's public IP in
+  `OnlyFromTheServer` (or keep a filled-in copy as `iam-policy.local.json`, which is ignored).
+
+## Passkeys
+Every API call except the sign-in steps needs a passkey sign-in, which lasts
+`session_hours` (24) from the moment you sign in; then the page asks again and
+carries on where you were. Passkeys can only be added from the server:
+
+    sudo -u sgadmin php /home/aws/sg-admin/bin/passkey.php add "1Password"
+
+It prints a one-time link (10 minutes). Open it in the browser whose password
+manager should keep the passkey. Add a second one (another device or a hardware
+key) as a spare. Other commands: `list`, `revoke <id>`, `signout` (ends every
+session), `log`. Deleting `sg-admin/data/auth.json` removes every passkey.
+The server keeps only public keys; nothing in it lets anyone sign in.
 
 ## Security
+- Passkey sign-in (above), required by the app itself, so it still holds if the
+  network rules below are ever opened by mistake.
 - Cloudflare Access in front, plus `pub/.htaccess` (`Require ip …`). The real client
   IP comes from mod_remoteip (`/etc/httpd/conf.d/00-security.conf`). If your home
   IP changes, edit `pub/.htaccess` (and the label in `config.php`).
@@ -49,6 +72,8 @@ refuses a commit whose author email is in that list.
 
 ## AWS credentials
 1. IAM user (e.g. `sg-admin`) with the policy in `iam-policy.json`, plus an access key.
+   The `OnlyFromTheServer` statement makes the key useless anywhere but your server's
+   IP; the server needs a fixed (Elastic) IP for that.
 2. `sudo -u web /home/aws/bin/aws configure` (region us-west-2, output json)
 3. `sudo chmod 640 /home/aws/.aws/config /home/aws/.aws/credentials && sudo chgrp sgadmin /home/aws/.aws/*`
 4. `sudo -u web /home/aws/bin/aws sts get-caller-identity`

@@ -5,6 +5,7 @@ require __DIR__ . '/../vendor/autoload.php';
 require __DIR__ . '/Inventory.php';
 require __DIR__ . '/RuleChanges.php';
 require __DIR__ . '/ChangeLog.php';
+require __DIR__ . '/Auth.php';
 
 use Aws\Sdk;
 
