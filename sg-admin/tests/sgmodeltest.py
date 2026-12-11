@@ -4,7 +4,7 @@ def strip(p):
     s = (root / p).read_text()
     s = re.sub(r'^\s*import\s[^;]*;\s*$', '', s, flags=re.M)
     return re.sub(r'^export\s+', '', s, flags=re.M)
-src = strip('cidr.js') + strip('model.js') + r'''
+src = strip('cidr.js') + strip('model.js') + strip('ec2model.js') + r'''
 const fails = [];
 const ok = (name, c) => { if (!c) fails.push(name); };
 const inv = {
@@ -71,6 +71,71 @@ ok('cidr v4 canon', parseCidr('10.1.2.3/16').key === parseCidr('10.1.0.0/16').ke
 ok('cidr bad', parseCidr('10.1.2/8') === null && parseCidr('1.2.3.4/33') === null && parseCidr('::1::2') === null);
 ok('v4-mapped', parseCidr('::ffff:1.2.3.4') !== null);
 ok('search', groupSearchText(ix, inv.groups[0]).includes('web-1') && groupSearchText(ix, inv.groups[0]).includes('203.0.113.80'));
-fails.length ? 'FAIL ' + fails.join(', ') + '\n' + W.join('\n') : 'all ok';
+
+// EC2: links and names
+const E = {
+  region: 'us-east-1', groups: inv.groups, rules: [], vpcs: inv.vpcs, prefixLists: [], dbs: [], warnings: [],
+  instances: [
+    { id: 'i-a', name: 'web-prod', tags: { Name: 'web-prod' }, state: 'running', groups: ['sg-00000001'], ipv6: [], imageId: 'ami-1', keyName: 'laptop', rootDevice: '/dev/xvda',
+      blockDevices: [{ device: '/dev/xvda', volumeId: 'vol-root' }, { device: '/dev/sdf', volumeId: 'vol-data' }] },
+    { id: 'i-b', name: '', tags: {}, state: 'stopped', groups: [], ipv6: [], imageId: 'ami-gone', keyName: null, blockDevices: [] },
+  ],
+  enis: [
+    { id: 'eni-a', instanceId: 'i-a', deviceIndex: 0, groups: ['sg-00000001'], description: '', tags: {} },
+    { id: 'eni-lb', instanceId: null, groups: [], description: 'ELB app/prod-alb/50dc6c495c0c9188', tags: {} },
+    { id: 'eni-x', instanceId: null, groups: [], description: 'AWS Lambda VPC ENI-resize-images-0f5b1a2c-1234-4abc-9def-0123456789ab', tags: {} },
+  ],
+  volumes: [
+    { id: 'vol-root', tags: {}, size: 30, type: 'gp3', state: 'in-use', encrypted: true, snapshotId: 'snap-ami', attachments: [{ instanceId: 'i-a', device: '/dev/xvda' }] },
+    { id: 'vol-data', tags: { Name: 'uploads' }, size: 100, type: 'gp3', state: 'in-use', encrypted: true, snapshotId: null, attachments: [{ instanceId: 'i-a', device: '/dev/sdf' }] },
+    { id: 'vol-loose', tags: {}, size: 50, type: 'gp2', state: 'available', encrypted: false, snapshotId: 'snap-named', attachments: [] },
+  ],
+  snapshots: [
+    { id: 'snap-d1', tags: {}, volumeId: 'vol-data', startTime: '2026-12-01T00:00:00Z', size: 100, description: '' },
+    { id: 'snap-d2', tags: {}, volumeId: 'vol-data', startTime: '2026-12-05T00:00:00Z', size: 100, description: '' },
+    { id: 'snap-named', tags: { Name: 'before upgrade' }, volumeId: 'vol-root', startTime: '2026-11-01T00:00:00Z', size: 30, description: '' },
+    { id: 'snap-ami', tags: {}, volumeId: 'vol-old', startTime: '2026-10-01T00:00:00Z', size: 30, description: 'Created by CreateImage(i-a) for ami-1' },
+    { id: 'snap-oldami', tags: {}, volumeId: 'vol-x', startTime: '2026-01-01T00:00:00Z', size: 8, description: 'Created by CreateImage(i-a) for ami-dereg' },
+    { id: 'snap-copy', tags: {}, volumeId: null, startTime: '2026-02-01T00:00:00Z', size: 8, description: 'Copied snap-0123abcd from us-west-2' },
+    { id: 'snap-loose', tags: {}, volumeId: 'vol-gone', startTime: '2026-03-01T00:00:00Z', size: 8, description: '' },
+  ],
+  images: [{ id: 'ami-1', tags: {}, amiName: 'web-golden', mine: true, sourceInstanceId: null, creationDate: '2026-10-01T00:00:00Z', blockDevices: [{ device: '/dev/xvda', snapshotId: 'snap-ami', size: 30 }] }],
+  addresses: [{ id: 'eipalloc-a', tags: {}, publicIp: '198.51.100.9', instanceId: 'i-a', eniId: 'eni-a', associationId: 'x' }, { id: 'eipalloc-b', tags: {}, publicIp: '198.51.100.10' }],
+  keyPairs: [{ id: 'key-a', name: 'laptop', tags: {} }, { id: 'key-b', name: 'unused', tags: {} }],
+  subnets: [],
+};
+const x = indexEc2(indexRegion(E, ctx), ctx);
+const dn = (k, id) => displayName(x, k, getItem(x, k, id));
+ok('vol root suggested', dn('volume', 'vol-root').text === 'web-prod root disk' && dn('volume', 'vol-root').suggested);
+ok('vol own name', dn('volume', 'vol-data').text === 'uploads' && !dn('volume', 'vol-data').suggested);
+ok('loose vol from named snapshot', dn('volume', 'vol-loose').text === 'from before upgrade');
+ok('snap of named volume + date', dn('snapshot', 'snap-d2').text === 'uploads 2026-12-05');
+ok('snap of AMI', dn('snapshot', 'snap-ami').text === 'web-golden');
+ok('snap of deregistered AMI', dn('snapshot', 'snap-oldami').text === 'AMI of web-prod 2026-01-01');
+ok('snap copy', dn('snapshot', 'snap-copy').text === 'copy of snap-0123abcd');
+ok('snap with nothing: id', dn('snapshot', 'snap-loose').isId === true);
+ok('eni of instance', dn('eni', 'eni-a').text === 'web-prod eth0');
+ok('eni of lb', dn('eni', 'eni-lb').text === 'Load balancer prod-alb');
+ok('eni of lambda', dn('eni', 'eni-x').text === 'Lambda resize-images');
+ok('eip of instance', dn('address', 'eipalloc-a').text === 'web-prod IP');
+ok('ami name', dn('image', 'ami-1').text === 'web-golden');
+ok('instance without name', dn('instance', 'i-b').isId === true);
+ok('snaps newest first', x.ec2.snapsByVolume.get('vol-data').map((s) => s.id).join() === 'snap-d2,snap-d1');
+ok('disks root first', x.ec2.disksByInstance.get('i-a').map((d) => d.volumeId).join() === 'vol-root,vol-data');
+ok('ami from instance via description', x.ec2.sourceInstance.get('ami-1') === 'i-a' && x.ec2.imagesFromInstance.get('i-a')[0].id === 'ami-1');
+ok('volumes from snapshot', x.ec2.volsBySnapshot.get('snap-named')[0].id === 'vol-loose');
+const EW = x.ec2Warnings.map((w) => `${w.level}|${w.kind}|${w.id}|${w.text}`);
+ok('warn loose volume cost', EW.some((w) => w.startsWith('medium|volume|vol-loose|Not attached') && w.includes('$5.00')));
+ok('warn idle eip', EW.some((w) => w.startsWith('medium|address|eipalloc-b|')) && !EW.some((w) => w.includes('eipalloc-a')));
+ok('warn orphan snaps', EW.some((w) => w.includes('snap-loose')) && EW.some((w) => w.includes('snap-oldami|Left over')) && !EW.some((w) => w.includes('|snap-ami|')));
+ok('warn unused key', EW.some((w) => w.includes('key-b')) && !EW.some((w) => w.includes('key-a')));
+ok('warn unnamed instance', EW.some((w) => w.includes('i-b|Has no Name')));
+ok('search by linked name', ec2SearchText(x, 'snapshot', getItem(x, 'snapshot', 'snap-d1')).includes('web-prod') === false && ec2SearchText(x, 'volume', getItem(x, 'volume', 'vol-root')).includes('web-prod'));
+ok('console urls', consoleUrl('us-east-2', 'volume', 'vol-1') === 'https://us-east-2.console.aws.amazon.com/ec2/home?region=us-east-2#VolumeDetails:volumeId=vol-1'
+  && consoleUrl('us-west-2', 'keypair', 'key-a', { name: 'my key' }).endsWith('#KeyPairs:search=my%20key'));
+ok('eni res renamed in SG pages', x.resources.find((r) => r.id === 'eni-lb').name === 'Load balancer prod-alb');
+ok('old inventories still index', !!indexEc2(indexRegion(inv, ctx), ctx).ec2);
+
+fails.length ? 'FAIL ' + fails.join(', ') + '\n' + W.join('\n') + '\n' + EW.join('\n') : 'all ok';
 '''
 print(quickjs.Context().eval(src))

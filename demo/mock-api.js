@@ -7,7 +7,7 @@ import {
   seed, hexId, REGIONS, LABELS, CLOUDFLARE, SENSITIVE_PORTS, YOU, SERVER_PRIVATE_IP, ACCOUNT,
 } from './data.js';
 
-const KEY = 'sg-demo-v1';
+const KEY = 'sg-demo-v2';
 const EXPIRY_HOURS = [1, 2, 4, 8, 24, 72, 168];
 const DESC_RE = /^[a-zA-Z0-9. _\-:/()#,@[\]+=&;{}!$*]*$/;
 const WHO = { ip: YOU, email: null, passkey: 'Demo user' };
@@ -67,6 +67,7 @@ export function handle(route, query, body) {
       return {
         who: WHO, expires: null, serverIp: SERVER_PRIVATE_IP, regions: REGIONS, labels: LABELS,
         cloudflare: CLOUDFLARE, sensitivePorts: SENSITIVE_PORTS, expiryHours: EXPIRY_HOURS, expiryTag: 'sg-admin:expires',
+        selfInstanceId: null,
       };
     case 'GET identity':
       return { account: ACCOUNT, arn: `arn:aws:iam::${ACCOUNT}:user/sg-admin-demo` };
@@ -82,6 +83,12 @@ export function handle(route, query, body) {
       if (!res.ok) throw Object.assign(new Error('apply failed'), { result: res });
       return res;
     }
+    case 'POST ec2-tag':
+      return ec2Tag(body);
+    case 'POST ec2-describe':
+      return ec2Describe(body);
+    case 'POST ec2-power':
+      return ec2Power(body);
     case 'POST logout':
       return { ok: true };
     default:
@@ -182,6 +189,118 @@ function apply(req) {
   state.log.push({ time: now(), who: WHO, region, groupId, ok, steps });
   save();
   return { ok, steps };
+}
+
+// ---------------------------------------------------------------- EC2 (same checks as Ec2Changes.php)
+
+const ID_KINDS = { i: ['instance', 'instances'], vol: ['volume', 'volumes'], snap: ['snapshot', 'snapshots'], ami: ['image', 'images'],
+  eipalloc: ['address', 'addresses'], key: ['keypair', 'keyPairs'], eni: ['eni', 'enis'], sg: ['group', 'groups'] };
+
+function ec2Find(inv, id) {
+  const m = /^([a-z]+)-[0-9a-f]{8,17}$/.exec(id);
+  if (!m || !ID_KINDS[m[1]]) throw new UserError(`Not an id this site can change: ${id}`);
+  const [kind, list] = ID_KINDS[m[1]];
+  return { kind, item: inv[list].find((x) => x.id === id) };
+}
+
+function cleanValue(v, max = 255) {
+  const s = String(v ?? '').trim();
+  if ([...s].length > max) throw new UserError(`At most ${max} characters.`);
+  if (/[\x00-\x1f\x7f]/.test(s)) throw new UserError('Use one line of plain text.');
+  return s;
+}
+
+function ec2Log(region, action, ok, steps) {
+  state.log.push({ time: now(), who: WHO, region, kind: 'ec2', action, ok, steps });
+  save();
+}
+
+function setTag(kind, item, key, value) {
+  item.tags ||= {};
+  if (value === '') delete item.tags[key]; else item.tags[key] = value;
+  if (key === 'Name') {
+    if (kind === 'group') item.tagName = value;
+    else if (kind !== 'keypair') item.name = value;
+  }
+}
+
+function ec2Tag(req) {
+  const region = checkRegion(String(req?.region ?? ''));
+  const inv = state.regions[region];
+  const items = req?.items;
+  if (!Array.isArray(items) || !items.length || items.length > 100) throw new UserError('Send 1 to 100 items.');
+  const todo = new Map();
+  for (const it of items) {
+    const id = String(it?.id ?? '');
+    const key = String(it?.key ?? '');
+    if (key !== 'Name' && key !== 'Description') throw new UserError('Only the Name and Description tags can be changed here.');
+    if (todo.has(`${id} ${key}`)) throw new UserError(`${id} ${key} is in the list twice.`);
+    const found = ec2Find(inv, id);
+    todo.set(`${id} ${key}`, { id, key, ...found, value: cleanValue(it.value), expect: String(it.expect ?? ''), label: cleanValue(it.label, 300) });
+  }
+  for (const t of todo.values()) {
+    if ((t.item?.tags?.[t.key] ?? '') !== t.expect) {
+      throw new UserError(`The ${t.key} of ${t.id} was changed somewhere else since this page loaded it. Nothing was applied: reload and try again.`, 409);
+    }
+  }
+  const steps = [];
+  let ok = true;
+  for (const t of todo.values()) {
+    if (t.value === t.expect) continue;
+    const text = t.value === '' ? `removed ${t.key} "${t.expect}"` : t.expect === '' ? `${t.key} = "${t.value}"` : `${t.key} "${t.expect}" → "${t.value}"`;
+    const step = { op: t.value === '' ? 'untag' : 'tag', kind: t.kind, id: t.id, name: t.label, text };
+    if (!t.item) {
+      ok = false;
+      steps.push({ ...step, ok: false, error: `InvalidID: The ID '${t.id}' does not exist` });
+      continue;
+    }
+    setTag(t.kind, t.item, t.key, t.value);
+    steps.push({ ...step, ok: true });
+  }
+  if (!steps.length) throw new UserError('Nothing to change.');
+  ec2Log(region, 'tag', ok, steps);
+  if (!ok) throw Object.assign(new Error('tag failed'), { result: { ok, steps } });
+  return { ok, steps };
+}
+
+function ec2Describe(req) {
+  const region = checkRegion(String(req?.region ?? ''));
+  const inv = state.regions[region];
+  const id = String(req?.id ?? '');
+  const { kind, item } = ec2Find(inv, id);
+  if (kind !== 'image' && kind !== 'eni') throw new UserError('AWS lets you change the description of AMIs and network interfaces only; use the Description tag.');
+  const value = cleanValue(req.value);
+  if (!value) throw new UserError('Type a description.');
+  if (!item) throw new UserError(`${id} not found.`, 404);
+  if (String(item.description || '').trim()) throw new UserError('It has a description now (set somewhere else since this page loaded). Nothing was changed: reload to see it.', 409);
+  item.description = value;
+  const steps = [{ op: 'describe', kind, id, name: cleanValue(req.label, 300), text: `description = "${value}"`, ok: true }];
+  ec2Log(region, 'describe', true, steps);
+  return { ok: true, steps };
+}
+
+function ec2Power(req) {
+  const region = checkRegion(String(req?.region ?? ''));
+  const inv = state.regions[region];
+  const id = String(req?.id ?? '');
+  const { kind, item } = ec2Find(inv, id);
+  if (kind !== 'instance') throw new UserError('Only instances can be started or stopped.');
+  const action = String(req.action ?? '');
+  const needs = { start: 'stopped', stop: 'running', reboot: 'running' }[action];
+  if (!needs) throw new UserError('Unknown action: use start, stop or reboot.');
+  if (!item) throw new UserError(`Instance ${id} not found.`, 404);
+  if (item.state !== String(req.expectState ?? '')) throw new UserError(`It is ${item.state} now, not ${req.expectState} as the page showed. Nothing was done: reload and look again.`, 409);
+  if (item.state !== needs) throw new UserError(`Cannot ${action} an instance that is ${item.state}.`);
+  if (action !== 'start' && item.privateIp === SERVER_PRIVATE_IP) {
+    throw new UserError('This instance runs this site. Stopping or rebooting it would take the page down; use the AWS console if you really mean to.');
+  }
+  const was = item.state;
+  // The demo has no "pending" phase: the next load shows the end state.
+  if (action === 'start') item.state = 'running';
+  if (action === 'stop') item.state = 'stopped';
+  const steps = [{ op: action, kind, id, name: cleanValue(req.label, 300), text: `${action} (was ${was})`, ok: true }];
+  ec2Log(region, 'power', true, steps);
+  return { ok: true, steps, state: action === 'start' ? 'pending' : action === 'stop' ? 'stopping' : was };
 }
 
 /** The errors AWS itself would give. */

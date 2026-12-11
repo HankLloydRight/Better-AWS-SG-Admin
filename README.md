@@ -2,8 +2,32 @@
 
 Disclaimer: 100% Claude
 
-A clearer front end for AWS security groups in Virginia (us-east-1), Ohio
-(us-east-2) and Oregon (us-west-2).
+A clearer front end for AWS security groups and EC2 in Virginia (us-east-1),
+Ohio (us-east-2) and Oregon (us-west-2).
+
+## EC2 pages
+Instances, AMIs, Volumes, Snapshots, Security groups, Elastic IPs, Key pairs and
+Network interfaces each have a list and a page per item. Everything is shown by
+name, and every detail page has a "How it connects" tree: an instance with its
+AMI, key pair, disks (and their latest snapshots), interfaces, Elastic IPs and
+groups; an AMI with its snapshots and the instances running it; a snapshot with
+its volume, instance, AMI and the volumes made from it; and so on.
+- **Suggested names** (italic, marked "suggested"): when AWS has no Name tag, a
+  name is worked out from the links, such as `web-1 root disk`, `web-1 uploads
+  2026-12-05` for a snapshot of that volume, the AMI name for the snapshots made
+  by CreateImage, or `Load balancer prod-alb` for an ELB interface. Save one with
+  Rename, or save a whole region's at once with "Name N unnamed … from suggestions".
+- **Changes this site makes**: the Name tag on anything, the Description tag
+  (shown where AWS has no editable description), a blank AMI or network
+  interface description, and Start / Stop / Reboot of an instance (typed
+  confirmation; never Stop or Reboot on the server running this site). Every
+  change is in the change log.
+- **Everything else** (terminate, delete, detach, deregister, release, resize) is
+  an "Open in AWS" link to the item's console page. The IAM policy does not
+  allow any of it either.
+- **Warnings** adds money and tidy-up items: unattached volumes and Elastic IPs
+  (with rough monthly cost), snapshots whose volume is gone and that no AMI uses,
+  unused AMIs and key pairs, unencrypted volumes, instances without a Name.
 
 **[Try the demo](https://hanklloydright.github.io/Better-AWS-SG-Admin/)**: the real
 page with made-up data. Edits work, but stay in your browser.
@@ -27,12 +51,14 @@ refuses a commit whose author email is in that list.
 
 ## Layout
 - `pub/` — web root of https://sg.example.com (vhost `/etc/httpd/conf.d/sg.example.com.conf`).
-  `index.html`, `app.js` (views), `auth.js` (passkey prompts), `model.js` (labels,
-  warnings; no DOM), `cidr.js`,
+  `index.html`, `app.js` (views), `ec2.js` (EC2 lists, detail pages, trees,
+  dialogs), `auth.js` (passkey prompts), `model.js` (labels, warnings; no DOM),
+  `ec2model.js` (EC2 links, suggested names, warnings, console links; no DOM), `cidr.js`,
   `app.css`, `api.php` (routes to the code below). `.htaccess` = client-IP allowlist.
 - `sg-admin/lib/` — PHP: `config.php` (regions, address labels, Cloudflare ranges,
-  sensitive ports), `Inventory.php` (reads AWS), `RuleChanges.php` (validates and
-  applies edits), `ChangeLog.php`, `Auth.php` (passkeys and sign-in sessions).
+  sensitive ports, `self_instance_id`), `Inventory.php` (reads AWS), `RuleChanges.php`
+  (validates and applies rule edits), `Ec2Changes.php` (Name/Description tags, blank
+  descriptions, start/stop/reboot), `ChangeLog.php`, `Auth.php` (passkeys and sign-in sessions).
 - `sg-admin/bin/passkey.php` — add, list and revoke passkeys; end sessions.
 - `sg-admin/bin/expire.php` — removes rules whose `sg-admin:expires` tag has passed.
   Run every 5 min by `sg-admin-expire.timer` (systemd).
@@ -41,10 +67,13 @@ refuses a commit whose author email is in that list.
 - `sg-admin/vendor/` — AWS SDK for PHP and lbuchs/webauthn (composer; `composer update`
   as web to upgrade).
 - `sg-admin/tests/` — `php backend_test.php /home/aws/sg-admin` (fake AWS),
-  `php auth_test.php /home/aws/sg-admin` (software passkey) and
-  `sgmodeltest.py` (model logic, needs the `quickjs` pip package).
+  `php auth_test.php /home/aws/sg-admin` (software passkey),
+  `sgmodeltest.py pub` (model and EC2 model logic) and `demotest.py .` (demo
+  backend); the Python ones need the `quickjs` pip package.
 - `.aws/` — AWS keys. `bin/aws` — the AWS CLI using those keys.
-- `iam-policy.json` — the permissions the tool needs. Put your server's public IP in
+- `iam-policy.json` — the permissions the tool needs. Tags are limited to the keys
+  `Name` and `Description`; instances can be started, stopped and rebooted, never
+  terminated; nothing can be deleted. Put your server's public IP in
   `OnlyFromTheServer` (or keep a filled-in copy as `iam-policy.local.json`, which is ignored).
 
 ## Demo

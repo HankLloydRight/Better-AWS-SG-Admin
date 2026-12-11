@@ -16,10 +16,11 @@ def module(path, name):
     return 'const M_%s = (function () {\n%s\n%s\nreturn {%s};\n})();\n' % (name, '\n'.join(out), src, ', '.join(names))
 
 js = 'const store = {}; const localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };\n'
-js += module('pub/cidr.js', 'cidr') + module('pub/model.js', 'model') + module('demo/data.js', 'data') + module('demo/mock-api.js', 'mock_api')
+js += module('pub/cidr.js', 'cidr') + module('pub/model.js', 'model') + module('pub/ec2model.js', 'ec2model') + module('demo/data.js', 'data') + module('demo/mock-api.js', 'mock_api')
 js += r'''
 const { handle, parseRule, cidrText, describe, reset } = M_mock_api;
 const { indexRegion } = M_model;
+const { indexEc2, displayName, getItem } = M_ec2model;
 const { parseCidr } = M_cidr;
 const fails = [];
 const ok = (name, c) => { if (!c) fails.push(name); };
@@ -30,7 +31,7 @@ const ctx = { myIp: me.who.ip, serverIp: me.serverIp, labels: me.labels, cloudfl
 ok('signed in', handle('GET auth-status', {}).signedIn === true);
 
 const ix = {};
-for (const r of Object.keys(me.regions)) ix[r] = indexRegion(handle('GET inventory', { region: r }), ctx);
+for (const r of Object.keys(me.regions)) ix[r] = indexEc2(indexRegion(handle('GET inventory', { region: r }), ctx), ctx);
 const allWarn = Object.values(ix).flatMap((x) => x.warnings);
 const has = (re) => allWarn.some((w) => re.test(w.text));
 ok('groups in every region', Object.values(ix).every((x) => x.raw.groups.length >= 3));
@@ -86,10 +87,50 @@ ok('bad expiry', msg({ proto: 'tcp', from: 1, to: 1, target: '1.2.3.4', expiresH
 ok('v6 canonical', parseRule({ proto: 'all', target: '2001:db8:0:0:1::5/64' }).cidr6 === '2001:db8::/64' && cidrText(parseCidr('2001:db8:0:1:0:0:0:1/128')) === '2001:db8:0:1::1/128');
 ok('v4 host', parseRule({ proto: 'tcp', from: 22, to: 22, target: '10.1.2.3' }).cidr4 === '10.1.2.3/32');
 
+// EC2: every link points at something that exists (except the deliberate gaps).
+const e1 = ix['us-east-1'];
+const web1 = e1.raw.instances.find((i) => i.name === 'web-1');
+ok('demo instance disks', e1.ec2.disksByInstance.get(web1.id).length === 2 && e1.ec2.disksByInstance.get(web1.id).every((d) => e1.ec2.volumes.has(d.volumeId)));
+ok('demo every instance AMI known', Object.values(ix).every((x) => x.raw.instances.every((i) => x.ec2.images.has(i.imageId))));
+ok('demo every key known', Object.values(ix).every((x) => x.raw.instances.every((i) => !i.keyName || x.ec2.keyByName.has(i.keyName))));
+ok('demo root volume suggestion', displayName(e1, 'volume', e1.ec2.volumes.get(web1.blockDevices[0].volumeId)).text === 'web-1 root disk');
+const goldSnap = e1.raw.snapshots.find((sn) => /CreateImage/.test(sn.description) && e1.ec2.imageDisks.get(sn.id)?.[0]?.image.amiName === 'web-golden-2024-11' && e1.ec2.imageDisks.get(sn.id)[0].device === '/dev/sdf');
+ok('demo AMI snapshot named after AMI', goldSnap && displayName(e1, 'snapshot', goldSnap).text === 'Web golden image Nov sdf');
+ok('demo has every kind of tidy-up', ['volume', 'address', 'snapshot', 'image', 'keypair', 'instance'].every((k) => Object.values(ix).some((x) => x.ec2Warnings.some((w) => w.kind === k))));
+const unnamedVol = e1.raw.volumes.find((v) => !v.tags.Name && v.attachments.length);
+
+// EC2 tag edits
+const tag = (items) => handle('POST ec2-tag', {}, { region: 'us-east-1', items });
+ok('tag other key refused', /Only the Name/.test(err(() => tag([{ id: unnamedVol.id, key: 'Owner', value: 'x' }]))?.message));
+ok('tag stale -> 409', err(() => tag([{ id: unnamedVol.id, key: 'Name', value: 'x', expect: 'something' }]))?.status === 409);
+ok('tag newline refused', /one line/.test(err(() => tag([{ id: unnamedVol.id, key: 'Name', value: 'a\nb' }]))?.message));
+const tr = tag([{ id: unnamedVol.id, key: 'Name', value: 'web-1 root', expect: '', label: 'x' }, { id: e1.raw.snapshots[0].id, key: 'Description', value: 'nightly', expect: '' }]);
+ok('tag ok', tr.ok && tr.steps.length === 2);
+const after1 = handle('GET inventory', { region: 'us-east-1' });
+ok('tag saved', after1.volumes.find((v) => v.id === unnamedVol.id).tags.Name === 'web-1 root' && after1.snapshots[0].tags.Description === 'nightly');
+ok('group Name tag updates tagName', tag([{ id: e1.raw.groups[0].id, key: 'Name', value: 'Renamed', expect: e1.raw.groups[0].tags.Name || '' }]).ok
+  && handle('GET inventory', { region: 'us-east-1' }).groups.find((g) => g.id === e1.raw.groups[0].id).tagName === 'Renamed');
+ok('tag log entry', handle('GET log', {}).entries[0].kind === 'ec2');
+
+// EC2 descriptions
+const ownAmi = e1.raw.images.find((a) => a.mine && !a.description);
+ok('describe snapshot refused', /Description tag/.test(err(() => handle('POST ec2-describe', {}, { region: 'us-east-1', id: e1.raw.snapshots[0].id, value: 'x' }))?.message));
+ok('describe blank AMI', handle('POST ec2-describe', {}, { region: 'us-east-1', id: ownAmi.id, value: 'old golden' }).ok);
+ok('describe again -> 409', err(() => handle('POST ec2-describe', {}, { region: 'us-east-1', id: ownAmi.id, value: 'again' }))?.status === 409);
+
+// EC2 power
+const pw = (inst, action, expectState, region = 'us-east-1') => handle('POST ec2-power', {}, { region, id: inst.id, action, expectState });
+const w2 = e1.raw.instances.find((i) => i.name === 'worker-2');
+ok('power stale -> 409', err(() => pw(w2, 'start', 'running'))?.status === 409);
+ok('power start', pw(w2, 'start', 'stopped').state === 'pending' && handle('GET inventory', { region: 'us-east-1' }).instances.find((i) => i.id === w2.id).state === 'running');
+ok('power terminate refused', /Unknown action/.test(err(() => pw(w2, 'terminate', 'running'))?.message));
+const selfInst = ix['us-west-2'].raw.instances.find((i) => i.name === 'sg-admin');
+ok('power stop own server refused', /runs this site/.test(err(() => pw(selfInst, 'stop', 'running', 'us-west-2'))?.message));
+
 // Expiry job and reset.
-const st = JSON.parse(localStorage.getItem('sg-demo-v1'));
+const st = JSON.parse(localStorage.getItem('sg-demo-v2'));
 st.regions['us-east-1'].rules.find((r) => r.expires).expires = '2000-01-01T00:00:00Z';
-localStorage.setItem('sg-demo-v1', JSON.stringify(st));
+localStorage.setItem('sg-demo-v2', JSON.stringify(st));
 reset();
 ok('reset forgets changes', !handle('GET inventory', { region: 'us-east-1' }).rules.some((r) => r.from === 2222));
 

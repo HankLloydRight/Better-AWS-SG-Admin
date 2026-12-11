@@ -79,6 +79,7 @@ try {
                 'who' => who($session),
                 'expires' => $session['expires'],
                 'serverIp' => $_SERVER['SERVER_ADDR'] ?? null,
+                'selfInstanceId' => $cfg['self_instance_id'] ?? null,
                 'regions' => $cfg['regions'],
                 'labels' => $cfg['labels'],
                 'cloudflare' => $cfg['cloudflare'],
@@ -96,6 +97,18 @@ try {
 
         case 'POST apply':
             $res = RuleChanges::apply($body, who($session));
+            reply($res, $res['ok'] ? 200 : 502);
+
+        case 'POST ec2-tag':
+            $res = Ec2Changes::tag($body, who($session));
+            reply($res, $res['ok'] ? 200 : 502);
+
+        case 'POST ec2-describe':
+            $res = Ec2Changes::describe($body, who($session));
+            reply($res, $res['ok'] ? 200 : 502);
+
+        case 'POST ec2-power':
+            $res = Ec2Changes::power($body, who($session), [$_SERVER['SERVER_ADDR'] ?? null, $cfg['server_public_ip'] ?? null]);
             reply($res, $res['ok'] ? 200 : 502);
 
         case 'GET log':

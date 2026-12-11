@@ -37,6 +37,11 @@ return [
         27017 => 'MongoDB', 9200 => 'Elasticsearch', 2375 => 'Docker', 5900 => 'VNC',
     ],
 
+    // The instance this site runs on, so the page never offers to stop or
+    // reboot it. Found by its private address too; set these to be sure.
+    'self_instance_id' => null,     // e.g. 'i-0123456789abcdef0'
+    'server_public_ip' => null,     // e.g. '203.0.113.5'
+
     // Passkey sign-in (see bin/passkey.php). The RP ID is this site's host name;
     // passkeys are tied to it, so changing it means adding passkeys again.
     'passkey_rp_id' => 'sg.example.com',

@@ -5,6 +5,10 @@ import {
   groupName, effectiveInbound, groupSearchText, PORT_NAMES,
 } from './model.js';
 import { signIn, enroll, passkeyError, passkeysSupported } from './auth.js';
+import { indexEc2, consoleUrl } from './ec2model.js';
+import {
+  initEc2, LIST_ROUTES, viewList, viewItem, actions, consoleNote, descriptionLine, warningRows, logTarget, logWhat, itemLink,
+} from './ec2.js';
 
 // The public demo (tools/build-demo.sh) marks its page with data-demo and
 // answers every request in the browser with made-up data instead of api.php.
@@ -19,6 +23,8 @@ const S = {
   region: localStorage.getItem('sg.region') || 'all',
   q: '',
   edit: null, // draft while editing one group
+  sort: {}, // list kind -> {i: column, dir: 1 | -1}
+  unnamedOnly: false,
 };
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -95,7 +101,7 @@ async function loadRegion(region) {
   delete S.errors[region];
   render();
   try {
-    S.ix[region] = indexRegion(await api('inventory', { query: { region } }), ctx());
+    S.ix[region] = indexEc2(indexRegion(await api('inventory', { query: { region } }), ctx()), ctx());
   } catch (e) {
     S.errors[region] = e.message;
     delete S.ix[region];
@@ -121,7 +127,7 @@ function renderChrome(tab) {
       }, r === 'all' ? 'All regions' : regionName(r)),
     ),
   );
-  const warns = shownRegions().flatMap((r) => S.ix[r]?.warnings || []).filter((w) => w.level !== 'info');
+  const warns = shownRegions().flatMap((r) => [...(S.ix[r]?.warnings || []), ...(S.ix[r]?.ec2Warnings || [])]).filter((w) => w.level !== 'info');
   const wc = $('#warn-count');
   wc.hidden = !warns.length;
   wc.textContent = warns.length;
@@ -181,7 +187,7 @@ function usedChips(ix, gid, max = 4) {
 
 function resChip(ix, u) {
   const icon = { instance: '🖥', db: '🛢', eni: '🔌' }[u.kind];
-  return h('a', { class: `tag res${u.thisServer ? ' self' : ''}`, href: `#/r/${ix.region}/${u.kind}/${encodeURIComponent(u.id)}`, title: `${u.id} · ${u.sub || ''}` },
+  return h('a', { class: `tag res${u.thisServer ? ' self' : ''}`, href: itemLink(ix.region, u.kind, u.id), title: `${u.id} · ${u.sub || ''}` },
     `${icon} ${u.name}`, u.thisServer ? ' (this server)' : '');
 }
 
@@ -216,7 +222,7 @@ function viewGroups() {
     }
     sections.push(h('section', null,
       h('h2', null, regionName(region), h('span', { class: 'muted' }, ` ${region} · ${groups.length} group${groups.length === 1 ? '' : 's'}`)),
-      ix.raw.warnings.map((w) => h('div', { class: 'alert soft' }, w)),
+      ix.raw.warnings.filter((w) => SG_CALLS.some((op) => w.startsWith(`${op} failed`))).map((w) => h('div', { class: 'alert soft' }, w)),
       groups.length ? h('table', { class: 'list' },
         h('thead', null, h('tr', null, h('th', null, 'Group'), h('th', null, 'Inbound ports'), h('th', null, 'Used by'), h('th', { class: 'num' }, 'Rules'), h('th', null, ''))),
         [...byVpc].map(([vpcId, gs]) => h('tbody', null,
@@ -238,6 +244,9 @@ function viewGroups() {
   }
   return [regionErrors(), sections];
 }
+
+// AWS calls the security-group pages depend on; the EC2 pages report their own.
+const SG_CALLS = ['DescribeSecurityGroups', 'DescribeSecurityGroupRules', 'DescribeNetworkInterfaces', 'DescribeInstances', 'DescribeDBInstances', 'DescribeVpcs', 'DescribeManagedPrefixLists'];
 
 function vpcLabel(ix, vpcId) {
   if (!vpcId) return 'EC2-Classic';
@@ -264,19 +273,21 @@ function viewGroup(region, gid) {
   const ws = ix.warnings.filter((w) => w.groupId === gid && !w.ruleId);
 
   return [
-    h('div', { class: 'crumbs' }, h('a', { href: '#/' }, 'Groups'), ' / ', regionName(region)),
+    h('div', { class: 'crumbs' }, h('a', { href: '#/' }, 'Security groups'), ' / ', regionName(region)),
     h('div', { class: 'head' },
       h('div', null,
         h('h1', null, groupName(g)),
         h('div', { class: 'id' }, h('code', null, g.id), g.tagName && g.tagName !== g.name ? ` · name ${g.name}` : '', ' · ', vpcLabel(ix, g.vpcId)),
-        g.description ? h('p', { class: 'desc' }, g.description) : null),
-      editing ? null : h('button', { type: 'button', class: 'btn primary', onclick: () => startEdit(region, gid) }, 'Edit rules')),
+        descriptionLine('group', g)),
+      editing ? null : h('div', { class: 'head-actions' },
+        h('button', { type: 'button', class: 'btn primary', onclick: () => startEdit(region, gid) }, 'Edit rules'),
+        actions(region, 'group', g))),
     ws.map((w) => h('div', { class: `alert soft ${w.level}` }, w.text)),
     h('div', { class: 'facts' },
       h('div', null, h('h3', null, 'Used by'), h('div', { class: 'chips' }, usedChips(ix, gid, 50))),
       h('div', null, h('h3', null, 'Allowed in by other groups'),
         h('div', { class: 'chips' }, refBy.length ? refBy.map((o) => h('a', { class: 'tag group', href: `#/g/${region}/${o.id}` }, groupName(o))) : h('span', { class: 'muted' }, 'none')))),
-    editing ? editTables(ix, g) : [ruleTable(ix, g, false), ruleTable(ix, g, true)],
+    editing ? editTables(ix, g) : [ruleTable(ix, g, false), ruleTable(ix, g, true), consoleNote(region, 'group', g)],
   ];
 }
 
@@ -584,7 +595,7 @@ function viewServers() {
       list.length ? h('table', { class: 'list' },
         h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', null, 'Address'), h('th', null, 'Groups'), h('th', null, 'Open to the internet'))),
         h('tbody', null, list.map((res) => {
-          const link = `#/r/${region}/${res.kind}/${encodeURIComponent(res.id)}`;
+          const link = itemLink(region, res.kind, res.id);
           const world = effectiveInbound(ix, res).filter(({ rule }) => isEveryone(parseCidr(rule.cidr4 || rule.cidr6)));
           return h('tr', { class: 'row', onclick: (e) => { if (!e.target.closest('a')) location.hash = link; } },
             h('td', null, h('a', { href: link, class: 'name' }, { instance: '🖥 ', db: '🛢 ', eni: '🔌 ' }[res.kind], res.name, res.thisServer ? ' (this server)' : ''), h('div', { class: 'id' }, res.id, res.sub ? ` · ${res.sub}` : '')),
@@ -598,36 +609,47 @@ function viewServers() {
 }
 
 function viewResource(region, kind, id) {
+  if (kind !== 'db') return viewItem(kind, region, id);
   const ix = S.ix[region];
   if (!ix) return S.loading.has(region) ? h('p', { class: 'muted pad' }, 'Loading…') : regionErrors();
   const res = ix.resources.find((r) => r.kind === kind && r.id === id);
   if (!res) return h('p', { class: 'pad' }, 'Not found. ', h('a', { href: '#/servers' }, 'Back to servers'));
-  const rows = effectiveInbound(ix, res);
   const it = res.item;
-  const facts = kind === 'instance'
-    ? [['State', it.state], ['Type', it.type], ['Public IP', it.publicIp], ['Private IP', it.privateIp], ['IPv6', it.ipv6.join(', ')]]
-    : kind === 'db'
-      ? [['Engine', it.engine], ['Status', it.status], ['Endpoint', it.host && `${it.host}:${it.port}`], ['Publicly accessible', it.public ? 'yes' : 'no']]
-      : [['Type', it.type], ['Status', it.status], ['Public IP', it.publicIp], ['Private IP', it.privateIp]];
+  const facts = [['Engine', it.engine], ['Status', it.status], ['Endpoint', it.host && `${it.host}:${it.port}`], ['Publicly accessible', it.public ? 'yes' : 'no']];
   return [
     h('div', { class: 'crumbs' }, h('a', { href: '#/servers' }, 'Servers'), ' / ', regionName(region)),
     h('div', { class: 'head' }, h('div', null,
-      h('h1', null, res.name, res.thisServer ? h('span', { class: 'tag self' }, 'runs this tool') : null),
-      h('div', { class: 'id' }, h('code', null, res.id)))),
+      h('h1', null, '🛢 ', res.name),
+      h('div', { class: 'id' }, h('code', null, res.id))),
+    h('a', { class: 'btn', href: consoleUrl(region, 'db', res.id), target: '_blank', rel: 'noopener noreferrer' }, 'Open in AWS ↗')),
     h('dl', { class: 'kv' }, facts.filter(([, v]) => v).map(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
     h('div', { class: 'facts' }, h('div', null, h('h3', null, 'Security groups'),
       h('div', { class: 'chips' }, res.groups.map((gid) => h('a', { class: 'tag group', href: `#/g/${region}/${gid}` }, groupName(ix.groups.get(gid)) || gid))))),
-    h('section', { class: 'rules' },
-      h('h2', null, 'Who can connect', h('span', { class: 'muted' }, ' · inbound rules from all its groups combined')),
-      rows.length ? h('table', { class: 'list' },
-        h('thead', null, h('tr', null, h('th', null, 'Port'), h('th', null, 'From'), h('th', null, 'Description'), h('th', null, 'Via group'))),
-        h('tbody', null, rows.map(({ rule, group }) => h('tr', { class: isEveryone(parseCidr(rule.cidr4 || rule.cidr6)) ? 'world' : '' },
-          h('td', { class: 'nowrap' }, formatPorts(rule)),
-          h('td', null, targetCell(ix, rule), expiresChip(rule)),
-          h('td', null, rule.description || h('span', { class: 'muted' }, '—')),
-          h('td', null, h('a', { href: `#/g/${region}/${group.id}#rule-${rule.id}`, class: 'tag group' }, groupName(group))))))) :
-        h('p', { class: 'muted pad' }, 'Nothing can connect to it.')),
+    inboundSection(region, ix, res),
   ];
+}
+
+/** "Who can connect": inbound rules from all of a resource's groups. */
+function inboundSection(region, ix, res) {
+  const rows = effectiveInbound(ix, res);
+  return h('section', { class: 'rules' },
+    h('h2', null, 'Who can connect', h('span', { class: 'muted' }, ' · inbound rules from all its groups combined')),
+    rows.length ? h('table', { class: 'list' },
+      h('thead', null, h('tr', null, h('th', null, 'Port'), h('th', null, 'From'), h('th', null, 'Description'), h('th', null, 'Via group'))),
+      h('tbody', null, rows.map(({ rule, group }) => h('tr', { class: isEveryone(parseCidr(rule.cidr4 || rule.cidr6)) ? 'world' : '' },
+        h('td', { class: 'nowrap' }, formatPorts(rule)),
+        h('td', null, targetCell(ix, rule), expiresChip(rule)),
+        h('td', null, rule.description || h('span', { class: 'muted' }, '—')),
+        h('td', null, h('a', { href: `#/g/${region}/${group.id}#rule-${rule.id}`, class: 'tag group' }, groupName(group))))))) :
+      h('p', { class: 'muted pad' }, 'Nothing can connect to it.'));
+}
+
+/** Ports of an instance open to the whole internet, as short labels. */
+function worldPorts(ix, instanceId) {
+  const res = ix.resources.find((r) => r.kind === 'instance' && r.id === instanceId);
+  if (!res) return [];
+  const world = effectiveInbound(ix, res).filter(({ rule }) => isEveryone(parseCidr(rule.cidr4 || rule.cidr6)));
+  return [...new Set(world.map(({ rule }) => formatPorts(rule)))];
 }
 
 // ---------------------------------------------------------------- warnings & log
@@ -637,17 +659,19 @@ function viewWarnings() {
   let any = false;
   for (const region of shownRegions()) {
     const ix = S.ix[region];
-    if (!ix || !ix.warnings.length) continue;
+    if (!ix || !(ix.warnings.length + ix.ec2Warnings.length)) continue;
     any = true;
     out.push(h('section', null, h('h2', null, regionName(region)),
-      h('table', { class: 'list' }, h('tbody', null, ix.warnings.map((w) => {
+      ix.warnings.length ? h('h3', null, 'Security groups') : null,
+      ix.warnings.length ? h('table', { class: 'list' }, h('tbody', null, ix.warnings.map((w) => {
         const g = ix.groups.get(w.groupId);
         const r = w.ruleId && (ix.rulesByGroup.get(w.groupId) || []).find((x) => x.id === w.ruleId);
         return h('tr', null,
           h('td', null, h('span', { class: `badge ${w.level}` }, w.level === 'info' ? 'tidy-up' : w.level)),
           h('td', null, h('a', { href: `#/g/${region}/${w.groupId}`, class: 'name' }, groupName(g))),
           h('td', null, w.text, r ? h('div', { class: 'muted small' }, `${formatPorts(r)} ${r.egress ? 'to' : 'from'} ${ruleTarget(r)}`) : null));
-      })))));
+      }))) : null,
+      ix.ec2Warnings.length ? [h('h3', { class: 'gap' }, 'Instances, storage and addresses'), h('table', { class: 'list' }, h('tbody', null, warningRows(region)))] : null));
   }
   if (!any && !S.loading.size) out.push(h('p', { class: 'pad' }, 'No warnings. 🎉'));
   return out;
@@ -664,8 +688,15 @@ function viewLog() {
   if (!logCache.length) return h('p', { class: 'pad' }, 'No changes made through this site yet.');
   return h('section', null, h('h2', null, 'Changes made through this site', h('span', { class: 'muted' }, ' · newest first · changes made in the AWS console are in CloudTrail')),
     h('table', { class: 'list' },
-      h('thead', null, h('tr', null, h('th', null, 'When'), h('th', null, 'Who'), h('th', null, 'Group'), h('th', null, 'What'))),
+      h('thead', null, h('tr', null, h('th', null, 'When'), h('th', null, 'Who'), h('th', null, 'Changed'), h('th', null, 'What'))),
       h('tbody', null, logCache.map((e) => {
+        if (e.kind === 'ec2') {
+          return h('tr', { class: e.ok ? '' : 'failed' },
+            h('td', { class: 'nowrap' }, new Date(e.time).toLocaleString()),
+            h('td', null, e.who?.passkey || e.who?.email || '—', h('div', { class: 'id' }, e.who?.ip || '')),
+            h('td', null, logTarget(e)),
+            h('td', null, logWhat(e)));
+        }
         const g = S.ix[e.region]?.groups.get(e.groupId);
         return h('tr', { class: e.ok ? '' : 'failed' },
           h('td', { class: 'nowrap' }, new Date(e.time).toLocaleString()),
@@ -693,9 +724,12 @@ function render() {
   const scroll = window.scrollY;
   let tab = 'groups';
   let content;
+  const routeOf = Object.fromEntries(Object.entries(LIST_ROUTES).map(([r, k]) => [k, r]));
   if (view === 'g') content = viewGroup(a, b);
-  else if (view === 'r') { tab = 'servers'; content = viewResource(a, b, c); }
-  else if (view === 'servers') { tab = 'servers'; content = viewServers(); }
+  else if (view === 'x') { tab = routeOf[a]; content = viewItem(a, b, c); }
+  else if (view === 'r') { tab = routeOf[b] || 'instances'; content = viewResource(a, b, c); }
+  else if (view === 'servers') { tab = 'instances'; content = viewServers(); }
+  else if (LIST_ROUTES[view]) { tab = view; content = viewList(LIST_ROUTES[view]); }
   else if (view === 'warnings') { tab = 'warnings'; content = viewWarnings(); }
   else if (view === 'log') { tab = 'log'; content = viewLog(); }
   else content = viewGroups();
@@ -868,4 +902,5 @@ async function start() {
   loadAll();
 }
 
+initEc2({ h, api, S, render, regionName, shownRegions, regionErrors, toast, loadRegion, $, groupName, inboundSection, worldPorts });
 boot();

@@ -16,7 +16,10 @@ $rules = [
     ['SecurityGroupRuleId' => 'sgr-ccc', 'GroupId' => 'sg-0123456789', 'IsEgress' => false, 'IpProtocol' => 'tcp', 'FromPort' => 80, 'ToPort' => 80, 'CidrIpv4' => '0.0.0.0/0', 'Description' => 'web'],
 ];
 $failAuthorize = false;
-$handler = function (CommandInterface $cmd) use (&$calls, &$rules, &$failAuthorize) {
+$liveTags = [['ResourceId' => 'vol-0aaaaaaaaaaaaaaa1', 'Key' => 'Name', 'Value' => 'old name']];
+$instState = 'running';
+$amiDesc = '';
+$handler = function (CommandInterface $cmd) use (&$calls, &$rules, &$failAuthorize, &$liveTags, &$instState, &$amiDesc) {
     $name = $cmd->getName();
     $calls[] = [$name, $cmd->toArray()];
     if ($name === 'AuthorizeSecurityGroupIngress' && $failAuthorize) {
@@ -26,7 +29,31 @@ $handler = function (CommandInterface $cmd) use (&$calls, &$rules, &$failAuthori
         'DescribeSecurityGroupRules' => ['SecurityGroupRules' => $rules],
         'DescribeSecurityGroups' => ['SecurityGroups' => [['GroupId' => 'sg-0123456789', 'GroupName' => 'web', 'VpcId' => 'vpc-1', 'Tags' => [['Key' => 'Name', 'Value' => 'Web']]]]],
         'DescribeNetworkInterfaces' => ['NetworkInterfaces' => [['NetworkInterfaceId' => 'eni-1', 'Groups' => [['GroupId' => 'sg-0123456789']], 'Attachment' => ['InstanceId' => 'i-1']]]],
-        'DescribeInstances' => ['Reservations' => [['Instances' => [['InstanceId' => 'i-1', 'State' => ['Name' => 'running'], 'SecurityGroups' => [['GroupId' => 'sg-0123456789']], 'Tags' => [['Key' => 'Name', 'Value' => 'box']]]]]]],
+        'DescribeInstances' => ['Reservations' => [['Instances' => [[
+            'InstanceId' => 'i-0123456789abcdef0', 'State' => ['Name' => $instState], 'SecurityGroups' => [['GroupId' => 'sg-0123456789']],
+            'Tags' => [['Key' => 'Name', 'Value' => 'box']], 'ImageId' => 'ami-0bbbbbbbbbbbbbbb2', 'KeyName' => 'laptop',
+            'PrivateIpAddress' => '10.0.0.5', 'LaunchTime' => new Aws\Api\DateTimeResult('2026-11-01T10:00:00Z'),
+            'Placement' => ['AvailabilityZone' => 'us-west-2a'], 'RootDeviceName' => '/dev/xvda',
+            'BlockDeviceMappings' => [['DeviceName' => '/dev/xvda', 'Ebs' => ['VolumeId' => 'vol-0aaaaaaaaaaaaaaa1', 'DeleteOnTermination' => true]]],
+        ]]]]],
+        'DescribeVolumes' => ['Volumes' => [['VolumeId' => 'vol-0aaaaaaaaaaaaaaa1', 'Size' => 30, 'VolumeType' => 'gp3', 'State' => 'in-use', 'SnapshotId' => '',
+            'Attachments' => [['InstanceId' => 'i-0123456789abcdef0', 'Device' => '/dev/xvda', 'State' => 'attached']]]]],
+        'DescribeSnapshots' => ['Snapshots' => [
+            ['SnapshotId' => 'snap-0ccccccccccccccc3', 'VolumeId' => 'vol-0aaaaaaaaaaaaaaa1', 'VolumeSize' => 30, 'Description' => '', 'StartTime' => new Aws\Api\DateTimeResult('2026-12-01T00:00:00Z')],
+            ['SnapshotId' => 'snap-0ccccccccccccccc4', 'VolumeId' => 'vol-ffffffff', 'VolumeSize' => 8, 'Description' => 'Copied snap-0123 from us-east-1'],
+        ]],
+        'DescribeImages' => isset($cmd['Owners'])
+            ? ['Images' => [['ImageId' => 'ami-0ddddddddddddddd5', 'Name' => 'box-backup', 'SourceInstanceId' => 'i-0123456789abcdef0',
+                'BlockDeviceMappings' => [['DeviceName' => '/dev/xvda', 'Ebs' => ['SnapshotId' => 'snap-0ccccccccccccccc3', 'VolumeSize' => 30]]]]]]
+            : ['Images' => [['ImageId' => 'ami-0bbbbbbbbbbbbbbb2', 'Name' => 'al2023-ami-2023', 'ImageOwnerAlias' => 'amazon']]],
+        'DescribeAddresses' => ['Addresses' => [['AllocationId' => 'eipalloc-0eeeeeeeeeeeeeee6', 'PublicIp' => '198.51.100.7', 'InstanceId' => 'i-0123456789abcdef0']]],
+        'DescribeKeyPairs' => ['KeyPairs' => [['KeyPairId' => 'key-0fffffffffffffff7', 'KeyName' => 'laptop', 'KeyType' => 'ed25519']]],
+        'DescribeSubnets' => ['Subnets' => [['SubnetId' => 'subnet-1', 'CidrBlock' => '10.0.0.0/24', 'Tags' => [['Key' => 'Name', 'Value' => 'public-a']]]]],
+        'DescribeTags' => ['Tags' => $liveTags],
+        'DescribeImageAttribute' => ['Description' => ['Value' => $amiDesc]],
+        'DescribeNetworkInterfaceAttribute' => ['Description' => []],
+        'StopInstances' => ['StoppingInstances' => [['CurrentState' => ['Name' => 'stopping']]]],
+        'StartInstances' => ['StartingInstances' => [['CurrentState' => ['Name' => 'pending']]]],
         'DescribeDBInstances' => null,
         'DescribeVpcs' => ['Vpcs' => [['VpcId' => 'vpc-1', 'CidrBlock' => '10.0.0.0/16']]],
         'DescribeManagedPrefixLists' => ['PrefixLists' => []],
@@ -49,6 +76,15 @@ $inv = Inventory::load('us-west-2');
 check('inventory groups', count($inv['groups']) === 1 && $inv['groups'][0]['tagName'] === 'Web');
 check('inventory rules + fp', count($inv['rules']) === 3 && strlen($inv['rules'][0]['fp']) === 16);
 check('inventory instance', $inv['instances'][0]['name'] === 'box' && $inv['instances'][0]['groups'] === ['sg-0123456789']);
+$i0 = $inv['instances'][0];
+check('instance links', $i0['imageId'] === 'ami-0bbbbbbbbbbbbbbb2' && $i0['keyName'] === 'laptop' && $i0['blockDevices'][0]['volumeId'] === 'vol-0aaaaaaaaaaaaaaa1' && $i0['launchTime'] === '2026-11-01T10:00:00Z');
+check('volume', $inv['volumes'][0]['attachments'][0]['device'] === '/dev/xvda' && $inv['volumes'][0]['snapshotId'] === null);
+check('snapshots, copy has no volume', $inv['snapshots'][0]['volumeId'] === 'vol-0aaaaaaaaaaaaaaa1' && $inv['snapshots'][1]['volumeId'] === null && $inv['snapshots'][0]['startTime'] === '2026-12-01T00:00:00Z');
+$amis = array_column($inv['images'], null, 'id');
+check('own AMI + public AMI of an instance', count($amis) === 2 && $amis['ami-0ddddddddddddddd5']['mine'] && !$amis['ami-0bbbbbbbbbbbbbbb2']['mine'] && $amis['ami-0ddddddddddddddd5']['sourceInstanceId'] === 'i-0123456789abcdef0');
+$byFilter = array_values(array_filter($calls, fn($c) => $c[0] === 'DescribeImages' && isset($c[1]['Filters'])));
+check('public AMI fetched by filter', $byFilter && $byFilter[0][1]['Filters'][0]['Values'] === ['ami-0bbbbbbbbbbbbbbb2']);
+check('eip, key pair, subnet', $inv['addresses'][0]['id'] === 'eipalloc-0eeeeeeeeeeeeeee6' && $inv['keyPairs'][0]['name'] === 'laptop' && $inv['subnets'][0]['name'] === 'public-a');
 check('rds denied becomes warning', count($inv['warnings']) === 1 && str_contains($inv['warnings'][0], 'AccessDenied'));
 check('bad region refused', err(fn() => Inventory::load('eu-west-1'))?->getMessage() === 'Unknown region: eu-west-1');
 
@@ -105,5 +141,52 @@ $res = RuleChanges::apply(['region' => 'us-west-2', 'groupId' => 'sg-0123456789'
     'add' => [['proto' => 'tcp', 'from' => 22, 'to' => 22, 'target' => '1.1.1.1']], 'remove' => ['sgr-aaa']], $who);
 check('failure stops, nothing revoked', !$res['ok'] && !in_array('RevokeSecurityGroupIngress', array_column($calls, 0), true) && str_contains(end($res['steps'])['error'], 'InvalidPermission.Duplicate'));
 check('failure logged', ChangeLog::recent()[0]['ok'] === false);
+
+// EC2: Name / Description tags
+$tag = fn($items) => Ec2Changes::tag(['region' => 'us-west-2', 'items' => $items], $who);
+check('tag key limited', str_contains((string)err(fn() => $tag([['id' => 'vol-0aaaaaaaaaaaaaaa1', 'key' => 'Owner', 'value' => 'x']]))?->getMessage(), 'Only the Name'));
+check('tag bad id', str_contains((string)err(fn() => $tag([['id' => 'subnet-0aaaaaaaa', 'key' => 'Name', 'value' => 'x']]))?->getMessage(), 'Not an id'));
+check('tag newline refused', str_contains((string)err(fn() => $tag([['id' => 'vol-0aaaaaaaaaaaaaaa1', 'key' => 'Name', 'value' => "a\nb", 'expect' => 'old name']]))?->getMessage(), 'one line'));
+check('tag stale -> 409', err(fn() => $tag([['id' => 'vol-0aaaaaaaaaaaaaaa1', 'key' => 'Name', 'value' => 'new', 'expect' => '']]))?->status === 409);
+$calls = [];
+$res = $tag([
+    ['id' => 'vol-0aaaaaaaaaaaaaaa1', 'key' => 'Name', 'value' => 'box root ✓', 'expect' => 'old name', 'label' => 'old name'],
+    ['id' => 'snap-0ccccccccccccccc3', 'key' => 'Description', 'value' => 'before upgrade', 'expect' => ''],
+    ['id' => 'snap-0ccccccccccccccc4', 'key' => 'Name', 'value' => '', 'expect' => ''],
+]);
+$names = array_column($calls, 0);
+check('tag applied, unchanged skipped', $res['ok'] && count($res['steps']) === 2 && $names === ['DescribeTags', 'CreateTags', 'CreateTags']);
+check('tag args', $calls[1][1]['Resources'] === ['vol-0aaaaaaaaaaaaaaa1'] && $calls[1][1]['Tags'] === [['Key' => 'Name', 'Value' => 'box root ✓']]);
+check('tag log', ChangeLog::recent()[0]['kind'] === 'ec2' && ChangeLog::recent()[0]['steps'][0]['text'] === 'Name "old name" → "box root ✓"');
+$calls = [];
+$res = $tag([['id' => 'vol-0aaaaaaaaaaaaaaa1', 'key' => 'Name', 'value' => '', 'expect' => 'old name']]);
+check('empty value deletes tag', $res['ok'] && $calls[1][0] === 'DeleteTags' && $calls[1][1]['Tags'] === [['Key' => 'Name']]);
+
+// EC2: real descriptions, blank only
+$d = fn($id, $v) => Ec2Changes::describe(['region' => 'us-west-2', 'id' => $id, 'value' => $v], $who);
+check('describe snapshot refused', str_contains((string)err(fn() => $d('snap-0ccccccccccccccc3', 'x'))?->getMessage(), 'Description tag'));
+$amiDesc = 'already set';
+check('describe non-blank -> 409', err(fn() => $d('ami-0ddddddddddddddd5', 'x'))?->status === 409);
+$amiDesc = ''; $calls = [];
+$res = $d('ami-0ddddddddddddddd5', 'nightly box image');
+check('describe AMI', $res['ok'] && end($calls)[0] === 'ModifyImageAttribute' && end($calls)[1]['Description'] === ['Value' => 'nightly box image']);
+$calls = [];
+check('describe ENI', $d('eni-0123456789abcdef0', 'proxy')['ok'] && end($calls)[0] === 'ModifyNetworkInterfaceAttribute');
+
+// EC2: start / stop / reboot
+$p = fn($action, $expect, $self = []) => Ec2Changes::power(['region' => 'us-west-2', 'id' => 'i-0123456789abcdef0', 'action' => $action, 'expectState' => $expect], $who, $self);
+check('power bad action', str_contains((string)err(fn() => $p('terminate', 'running'))?->getMessage(), 'Unknown action'));
+check('power not an instance', str_contains((string)err(fn() => Ec2Changes::power(['region' => 'us-west-2', 'id' => 'vol-0aaaaaaaaaaaaaaa1', 'action' => 'stop'], $who, []))?->getMessage(), 'Only instances'));
+check('power stale state -> 409', err(fn() => $p('stop', 'stopped'))?->status === 409);
+check('start a running instance refused', str_contains((string)err(fn() => $p('start', 'running'))?->getMessage(), 'Cannot start'));
+check('stop own server refused', str_contains((string)err(fn() => $p('stop', 'running', ['10.0.0.5']))?->getMessage(), 'runs this site'));
+check('reboot own server refused', str_contains((string)err(fn() => $p('reboot', 'running', ['10.0.0.5']))?->getMessage(), 'runs this site'));
+$calls = [];
+$res = $p('stop', 'running', ['10.9.9.9']);
+check('stop', $res['ok'] && $res['state'] === 'stopping' && end($calls)[0] === 'StopInstances' && end($calls)[1]['InstanceIds'] === ['i-0123456789abcdef0']);
+$instState = 'stopped';
+check('start own server allowed', $p('start', 'stopped', ['10.0.0.5'])['state'] === 'pending');
+check('power logged', ChangeLog::recent()[0]['action'] === 'power' && ChangeLog::recent()[0]['steps'][0]['text'] === 'start (was stopped)');
+check('no destructive calls ever made', !array_intersect(array_column($calls, 0), ['TerminateInstances', 'DeleteVolume', 'DeleteSnapshot', 'DeregisterImage', 'ReleaseAddress']));
 
 exit($fails ? 1 : 0);
